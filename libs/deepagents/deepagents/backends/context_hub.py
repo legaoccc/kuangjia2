@@ -1,4 +1,5 @@
 """ContextHubBackend: Store files in a LangSmith Hub agent repo (persistent)."""
+# ruff: noqa: D417
 
 from __future__ import annotations
 
@@ -127,7 +128,14 @@ class ContextHubBackend(BackendProtocol):
     def _strip_prefix(path: str) -> str:
         return path.lstrip("/")
 
-    def read(self, file_path: str, offset: int = 0, limit: int = 2000) -> ReadResult:
+    def read(
+        self,
+        file_path: str,
+        offset: int = 0,
+        limit: int = 2000,
+        *,
+        timeout: int | None = None,
+    ) -> ReadResult:
         """Read file content for the requested line range.
 
         Args:
@@ -138,6 +146,7 @@ class ContextHubBackend(BackendProtocol):
         Returns:
             ReadResult with raw (unformatted) content.
         """
+        del timeout
         hub_path = self._strip_prefix(file_path)
         try:
             cache = self._ensure_cache()
@@ -161,8 +170,9 @@ class ContextHubBackend(BackendProtocol):
             )
         )
 
-    def write(self, file_path: str, content: str) -> WriteResult:
+    def write(self, file_path: str, content: str, *, timeout: int | None = None) -> WriteResult:
         """Commit `content` to `file_path`."""
+        del timeout
         hub_path = self._strip_prefix(file_path)
         try:
             self._ensure_cache()  # populates _commit_hash for parent_commit on push
@@ -179,8 +189,11 @@ class ContextHubBackend(BackendProtocol):
         old_string: str,
         new_string: str,
         replace_all: bool = False,  # noqa: FBT001, FBT002
+        *,
+        timeout: int | None = None,
     ) -> EditResult:
         """Replace `old_string` with `new_string` in a file."""
+        del timeout
         hub_path = self._strip_prefix(file_path)
         try:
             cache = self._ensure_cache()
@@ -200,8 +213,9 @@ class ContextHubBackend(BackendProtocol):
             return EditResult(error=f"Hub unavailable: {exc}")
         return EditResult(path=file_path, occurrences=occurrences)
 
-    def ls(self, path: str = "/") -> LsResult:
+    def ls(self, path: str = "/", *, timeout: int | None = None) -> LsResult:
         """List immediate files and subdirectories under `path` (non-recursive)."""
+        del timeout
         hub_prefix = self._strip_prefix(path).rstrip("/")
         try:
             cache = self._ensure_cache()
@@ -237,8 +251,11 @@ class ContextHubBackend(BackendProtocol):
         pattern: str,
         path: str | None = None,
         glob: str | None = None,
+        *,
+        timeout: int | None = None,
     ) -> GrepResult:
         """Search contents for `pattern` (optional `path` / `glob` filters)."""
+        del timeout
         try:
             cache = self._ensure_cache()
         except LangSmithError as exc:
@@ -264,8 +281,9 @@ class ContextHubBackend(BackendProtocol):
 
         return GrepResult(matches=matches)
 
-    def glob(self, pattern: str, path: str | None = None) -> GlobResult:  # noqa: ARG002
+    def glob(self, pattern: str, path: str | None = None, *, timeout: int | None = None) -> GlobResult:  # noqa: ARG002
         """Return files matching `pattern` (`path` unused — flat namespace)."""
+        del timeout
         try:
             cache = self._ensure_cache()
         except LangSmithError as exc:

@@ -1,6 +1,8 @@
 """`FilesystemBackend`: Read and write files directly from the filesystem."""
+# ruff: noqa: ASYNC109, D417
 
 import base64
+import concurrent.futures
 import errno
 import functools
 import json
@@ -10,8 +12,10 @@ import re
 import shutil
 import subprocess
 import time
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
+from typing import TypeVar
 
 import wcmatch.glob as wcglob
 
@@ -43,6 +47,37 @@ from deepagents.backends.utils import (
 )
 
 logger = logging.getLogger(__name__)
+
+_T = TypeVar("_T")
+
+
+def _validate_timeout(timeout: int | None) -> None:
+    if timeout is not None and timeout <= 0:
+        msg = "timeout must be a positive integer"
+        raise ValueError(msg)
+
+
+def _timeout_error(operation: str, timeout: int) -> str:
+    return f"{operation} timed out after {timeout}s. Try a more specific pattern or a narrower path."
+
+
+def _run_with_timeout(
+    func: Callable[[], _T],
+    *,
+    timeout: int | None,
+    on_timeout: Callable[[int], _T],
+) -> _T:
+    if timeout is None:
+        return func()
+    executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    future = executor.submit(func)
+    try:
+        return future.result(timeout=timeout)
+    except concurrent.futures.TimeoutError:
+        future.cancel()
+        return on_timeout(timeout)
+    finally:
+        executor.shutdown(wait=False, cancel_futures=True)
 
 
 @functools.cache
@@ -235,7 +270,16 @@ class FilesystemBackend(BackendProtocol):
         """
         return "/" + path.resolve().relative_to(self.cwd).as_posix()
 
-    def ls(self, path: str) -> LsResult:  # noqa: C901, PLR0912, PLR0915  # Complex virtual_mode logic
+    def ls(self, path: str, *, timeout: int | None = None) -> LsResult:
+        """List files and directories in the specified directory (non-recursive)."""
+        _validate_timeout(timeout)
+        return _run_with_timeout(
+            lambda: self._ls_impl(path),
+            timeout=timeout,
+            on_timeout=lambda seconds: LsResult(error=f"ls timed out after {seconds}s"),
+        )
+
+    def _ls_impl(self, path: str) -> LsResult:  # noqa: C901, PLR0912, PLR0915  # Complex virtual_mode logic
         """List files and directories in the specified directory (non-recursive).
 
         Args:
@@ -388,6 +432,22 @@ class FilesystemBackend(BackendProtocol):
         file_path: str,
         offset: int = 0,
         limit: int = 2000,
+        *,
+        timeout: int | None = None,
+    ) -> ReadResult:
+        """Read file content for the requested line range."""
+        _validate_timeout(timeout)
+        return _run_with_timeout(
+            lambda: self._read_impl(file_path, offset=offset, limit=limit),
+            timeout=timeout,
+            on_timeout=lambda seconds: ReadResult(error=f"read timed out after {seconds}s"),
+        )
+
+    def _read_impl(
+        self,
+        file_path: str,
+        offset: int = 0,
+        limit: int = 2000,
     ) -> ReadResult:
         """Read file content for the requested line range.
 
@@ -444,6 +504,21 @@ class FilesystemBackend(BackendProtocol):
         self,
         file_path: str,
         content: str,
+        *,
+        timeout: int | None = None,
+    ) -> WriteResult:
+        """Create a new file with content."""
+        _validate_timeout(timeout)
+        return _run_with_timeout(
+            lambda: self._write_impl(file_path, content),
+            timeout=timeout,
+            on_timeout=lambda seconds: WriteResult(error=f"Error writing file '{file_path}': timed out after {seconds}s"),
+        )
+
+    def _write_impl(
+        self,
+        file_path: str,
+        content: str,
     ) -> WriteResult:
         """Create a new file with content.
 
@@ -483,6 +558,23 @@ class FilesystemBackend(BackendProtocol):
             return WriteResult(error=f"Error writing file '{file_path}': {e}")
 
     def edit(
+        self,
+        file_path: str,
+        old_string: str,
+        new_string: str,
+        replace_all: bool = False,  # noqa: FBT001, FBT002
+        *,
+        timeout: int | None = None,
+    ) -> EditResult:
+        """Edit a file by replacing string occurrences."""
+        _validate_timeout(timeout)
+        return _run_with_timeout(
+            lambda: self._edit_impl(file_path, old_string, new_string, replace_all=replace_all),
+            timeout=timeout,
+            on_timeout=lambda seconds: EditResult(error=f"Error editing file '{file_path}': timed out after {seconds}s"),
+        )
+
+    def _edit_impl(
         self,
         file_path: str,
         old_string: str,
@@ -549,6 +641,8 @@ class FilesystemBackend(BackendProtocol):
         pattern: str,
         path: str | None = None,
         glob: str | None = None,
+        *,
+        timeout: int | None = None,
     ) -> GrepResult:
         """Search for a literal text pattern in files.
 
@@ -562,6 +656,8 @@ class FilesystemBackend(BackendProtocol):
         Returns:
             GrepResult with matches or error.
         """
+        timeout = timeout or DEFAULT_GREP_TIMEOUT
+        _validate_timeout(timeout)
         # Resolve base path
         try:
             base_full = self._resolve_path(path or ".")
@@ -579,11 +675,11 @@ class FilesystemBackend(BackendProtocol):
             return GrepResult(error=f"Error searching path '{search_path}': {e}", matches=[])
 
         # Try ripgrep first (with -F flag for literal search)
-        results = self._ripgrep_search(pattern, base_full, glob)
+        results = self._ripgrep_search(pattern, base_full, glob, timeout=timeout)
         partial_error: str | None = None
         if results is None:
             # Python fallback needs escaped pattern for literal search
-            results, partial_error = self._python_search(re.escape(pattern), base_full, glob)
+            results, partial_error = self._python_search(re.escape(pattern), base_full, glob, timeout=timeout)
 
         matches: list[GrepMatch] = []
         for fpath, items in results.items():
@@ -591,7 +687,14 @@ class FilesystemBackend(BackendProtocol):
                 matches.append({"path": fpath, "line": int(line_num), "text": line_text})
         return GrepResult(error=partial_error, matches=matches)
 
-    def _ripgrep_search(self, pattern: str, base_full: Path, include_glob: str | None) -> dict[str, list[tuple[int, str]]] | None:  # noqa: C901, PLR0912, PLR0915  # except clauses split per-exception for targeted logging (timeout vs exec-race vs ripgrep hard-error)
+    def _ripgrep_search(  # noqa: C901, PLR0912, PLR0915
+        self,
+        pattern: str,
+        base_full: Path,
+        include_glob: str | None,
+        *,
+        timeout: int = DEFAULT_GREP_TIMEOUT,
+    ) -> dict[str, list[tuple[int, str]]] | None:
         """Search using ripgrep with fixed-string (literal) mode.
 
         Args:
@@ -631,12 +734,12 @@ class FilesystemBackend(BackendProtocol):
                 cmd,
                 capture_output=True,
                 text=True,
-                timeout=DEFAULT_GREP_TIMEOUT,
+                timeout=timeout,
                 check=False,
                 cwd=rg_cwd,
             )
         except subprocess.TimeoutExpired:
-            logger.warning("ripgrep timed out after %ds; using Python grep fallback", DEFAULT_GREP_TIMEOUT)
+            logger.warning("ripgrep timed out after %ds; using Python grep fallback", timeout)
             return None
         except (FileNotFoundError, PermissionError, NotADirectoryError) as e:
             # `rg` resolved at cache time but failed at exec — treat as a
@@ -804,7 +907,17 @@ class FilesystemBackend(BackendProtocol):
 
         return results, None
 
-    def glob(self, pattern: str, path: str | None = None) -> GlobResult:  # noqa: C901, PLR0912, PLR0915  # Complex virtual_mode logic
+    def glob(self, pattern: str, path: str | None = None, *, timeout: int | None = None) -> GlobResult:
+        """Find files matching a glob pattern."""
+        timeout = timeout or DEFAULT_GREP_TIMEOUT
+        _validate_timeout(timeout)
+        return _run_with_timeout(
+            lambda: self._glob_info_impl(pattern, path),
+            timeout=timeout,
+            on_timeout=lambda seconds: GlobResult(error=_timeout_error("glob", seconds), matches=[]),
+        )
+
+    def _glob_info_impl(self, pattern: str, path: str | None = None) -> GlobResult:  # noqa: C901, PLR0912, PLR0915  # Complex virtual_mode logic
         """Find files matching a glob pattern.
 
         Args:
@@ -891,6 +1004,14 @@ class FilesystemBackend(BackendProtocol):
 
         results.sort(key=lambda x: x.get("path", ""))
         return GlobResult(matches=results)
+
+    def glob_info(self, pattern: str, path: str = "/", *, timeout: int | None = None) -> GlobResult:
+        """Deprecated compatibility wrapper for `glob`."""
+        return self.glob(pattern, path, timeout=timeout)
+
+    async def aglob_info(self, pattern: str, path: str = "/", *, timeout: int | None = None) -> GlobResult:
+        """Deprecated compatibility wrapper for `aglob`."""
+        return await self.aglob(pattern, path, timeout=timeout)
 
     def upload_files(self, files: list[tuple[str, bytes]]) -> list[FileUploadResponse]:
         """Upload multiple files to the filesystem.

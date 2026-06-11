@@ -11,6 +11,7 @@ strings as temp files with a server-side replace script for larger ones.
 Concrete subclasses implement `execute()` and `upload_files()`; all other
 operations are derived from those.
 """
+# ruff: noqa: D417
 
 from __future__ import annotations
 
@@ -432,7 +433,7 @@ class BaseSandbox(SandboxBackendProtocol, ABC):
             ExecuteResponse with combined output, exit code, and truncation flag.
         """
 
-    def ls(self, path: str) -> LsResult:
+    def ls(self, path: str, *, timeout: int | None = None) -> LsResult:
         """Structured listing with file metadata using os.scandir."""
         path_b64 = base64.b64encode(path.encode("utf-8")).decode("ascii")
         cmd = f"""python3 -c "
@@ -458,7 +459,7 @@ except PermissionError:
     print(json.dumps({{'error': 'permission_denied'}}))
 " 2>/dev/null"""
 
-        result = self.execute(cmd)
+        result = self.execute(cmd, timeout=timeout)
 
         file_infos: list[FileInfo] = []
         error: str | None = None
@@ -483,6 +484,8 @@ except PermissionError:
         file_path: str,
         offset: int = 0,
         limit: int = 2000,
+        *,
+        timeout: int | None = None,
     ) -> ReadResult:
         """Read file content with server-side line-based pagination.
 
@@ -519,7 +522,7 @@ except PermissionError:
             offset=int(offset),
             limit=int(limit),
         )
-        result = self.execute(cmd)
+        result = self.execute(cmd, timeout=timeout)
         output = result.output.rstrip()
 
         try:
@@ -542,7 +545,7 @@ except PermissionError:
             )
         )
 
-    def _write_preflight(self, file_path: str) -> WriteResult | None:
+    def _write_preflight(self, file_path: str, *, timeout: int | None = None) -> WriteResult | None:
         """Run the existence check + parent-directory creation for `write()`.
 
         Subclasses overriding `write()` (e.g., to use a native SDK transport)
@@ -561,7 +564,7 @@ except PermissionError:
         """
         path_b64 = base64.b64encode(file_path.encode("utf-8")).decode("ascii")
         check_cmd = _WRITE_CHECK_TEMPLATE.format(path_b64=path_b64)
-        result = self.execute(check_cmd)
+        result = self.execute(check_cmd, timeout=timeout)
         if result.exit_code != 0 or "Error:" in result.output:
             error_msg = result.output.strip() or f"Failed to write file '{file_path}'"
             return WriteResult(error=error_msg)
@@ -571,6 +574,8 @@ except PermissionError:
         self,
         file_path: str,
         content: str,
+        *,
+        timeout: int | None = None,
     ) -> WriteResult:
         """Create a new file, failing if it already exists.
 
@@ -581,7 +586,7 @@ except PermissionError:
         Returns:
             `WriteResult` with `path` on success or `error` on failure.
         """
-        preflight_error = self._write_preflight(file_path)
+        preflight_error = self._write_preflight(file_path, timeout=timeout)
         if preflight_error is not None:
             return preflight_error
 
@@ -602,6 +607,8 @@ except PermissionError:
         old_string: str,
         new_string: str,
         replace_all: bool = False,  # noqa: FBT001, FBT002
+        *,
+        timeout: int | None = None,
     ) -> EditResult:
         """Edit a file by replacing exact string occurrences.
 
@@ -635,9 +642,9 @@ except PermissionError:
         payload_size = len(old_string.encode("utf-8")) + len(new_string.encode("utf-8"))
 
         if payload_size <= _EDIT_INLINE_MAX_BYTES:
-            return self._edit_inline(file_path, old_string, new_string, replace_all)
+            return self._edit_inline(file_path, old_string, new_string, replace_all, timeout=timeout)
 
-        return self._edit_via_upload(file_path, old_string, new_string, replace_all)
+        return self._edit_via_upload(file_path, old_string, new_string, replace_all, timeout=timeout)
 
     def _edit_inline(
         self,
@@ -645,6 +652,8 @@ except PermissionError:
         old_string: str,
         new_string: str,
         replace_all: bool,  # noqa: FBT001
+        *,
+        timeout: int | None = None,
     ) -> EditResult:
         """Server-side replace via `execute()` — single round-trip."""
         payload = json.dumps(
@@ -657,7 +666,7 @@ except PermissionError:
         )
         payload_b64 = base64.b64encode(payload.encode("utf-8")).decode("ascii")
         cmd = _EDIT_COMMAND_TEMPLATE.format(payload_b64=payload_b64)
-        result = self.execute(cmd)
+        result = self.execute(cmd, timeout=timeout)
         output = result.output.rstrip()
 
         try:
@@ -684,6 +693,8 @@ except PermissionError:
         old_string: str,
         new_string: str,
         replace_all: bool,  # noqa: FBT001
+        *,
+        timeout: int | None = None,
     ) -> EditResult:
         """Upload old/new as temp files, replace server-side.
 
@@ -713,7 +724,7 @@ except PermissionError:
             target_b64=base64.b64encode(file_path.encode("utf-8")).decode("ascii"),
             replace_all=replace_all,
         )
-        result = self.execute(cmd)
+        result = self.execute(cmd, timeout=timeout)
         output = result.output.rstrip()
 
         try:
@@ -721,7 +732,7 @@ except PermissionError:
         except (json.JSONDecodeError, ValueError):
             # Script may not have started or its finally block may not have
             # run — best-effort cleanup of temp files.
-            cleanup = self.execute(f"rm -f {shlex.quote(old_tmp)} {shlex.quote(new_tmp)}")
+            cleanup = self.execute(f"rm -f {shlex.quote(old_tmp)} {shlex.quote(new_tmp)}", timeout=timeout)
             if cleanup.exit_code != 0:
                 logger.warning(
                     "Failed to clean up temp files for edit %s: %s",
@@ -761,6 +772,8 @@ except PermissionError:
         pattern: str,
         path: str | None = None,
         glob: str | None = None,
+        *,
+        timeout: int | None = None,
     ) -> GrepResult:
         """Search file contents for a literal string using `grep -F`.
 
@@ -791,7 +804,7 @@ except PermissionError:
         pattern_escaped = shlex.quote(pattern)
 
         cmd = f"grep {grep_opts} {glob_pattern} -e {pattern_escaped} {search_path} 2>/dev/null || true"
-        result = self.execute(cmd)
+        result = self.execute(cmd, timeout=timeout)
 
         output = result.output.rstrip("\n")
         if result.exit_code is not None and result.exit_code != 0:
@@ -829,7 +842,7 @@ except PermissionError:
 
         return GrepResult(matches=matches)
 
-    def glob(self, pattern: str, path: str | None = None) -> GlobResult:
+    def glob(self, pattern: str, path: str | None = None, *, timeout: int | None = None) -> GlobResult:
         """Structured glob matching returning `GlobResult`."""
         search_path = path or "/"
         # Encode pattern and path as base64 to avoid escaping issues
@@ -837,7 +850,7 @@ except PermissionError:
         path_b64 = base64.b64encode(search_path.encode("utf-8")).decode("ascii")
 
         cmd = _GLOB_COMMAND_TEMPLATE.format(path_b64=path_b64, pattern_b64=pattern_b64)
-        result = self.execute(cmd)
+        result = self.execute(cmd, timeout=timeout)
 
         output = result.output.strip()
         if not output:

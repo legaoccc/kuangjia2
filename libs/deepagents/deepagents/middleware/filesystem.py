@@ -1,9 +1,8 @@
 """Middleware for providing filesystem tools to an agent."""
-# ruff: noqa: E501
+# ruff: noqa: ASYNC109, C901, D417, E501
 
 import asyncio
 import concurrent.futures
-import contextvars
 import mimetypes
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
@@ -42,13 +41,13 @@ from deepagents.backends.protocol import (
     EditResult,
     FileData as FileData,  # Re-export for backwards compatibility
     FileInfo,
+    GlobResult,
     GrepMatch,
     GrepResult,
     ReadResult,
     SandboxBackendProtocol,
     WriteResult,
     _resolve_backend,
-    execute_accepts_timeout,
 )
 from deepagents.backends.utils import (
     _get_file_type,
@@ -230,7 +229,8 @@ def _apply_permissions_to_glob_results(
 
 
 EMPTY_CONTENT_WARNING = "System reminder: File exists but has empty contents"
-GLOB_TIMEOUT = 20.0  # seconds
+GLOB_TIMEOUT = 20
+GREP_TIMEOUT = 30
 LINE_NUMBER_WIDTH = 6
 DEFAULT_READ_OFFSET = 0
 DEFAULT_READ_LIMIT = 100
@@ -705,6 +705,7 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
         tool_token_limit_before_evict: int | None = 20000,
         human_message_token_limit_before_evict: int | None = 50000,
         max_execute_timeout: int = 3600,
+        max_filesystem_timeout: int = 60,
         _permissions: list[FilesystemPermission] | None = None,
     ) -> None:
         """Initialize the filesystem middleware.
@@ -731,6 +732,9 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
         """
         if max_execute_timeout <= 0:
             msg = f"max_execute_timeout must be positive, got {max_execute_timeout}"
+            raise ValueError(msg)
+        if max_filesystem_timeout <= 0:
+            msg = f"max_filesystem_timeout must be positive, got {max_filesystem_timeout}"
             raise ValueError(msg)
         # Use provided backend or default to StateBackend instance
         self.backend = backend if backend is not None else StateBackend()
@@ -759,6 +763,7 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
         self._tool_token_limit_before_evict = tool_token_limit_before_evict
         self._human_message_token_limit_before_evict = human_message_token_limit_before_evict
         self._max_execute_timeout = max_execute_timeout
+        self._max_filesystem_timeout = max_filesystem_timeout
         self._permissions = list(_permissions or [])
 
         self.tools = [
@@ -770,6 +775,17 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
             self._create_grep_tool(),
             self._create_execute_tool(),
         ]
+
+    def _validate_filesystem_timeout(self, timeout: int | None, *, default: int) -> int:
+        """Validate and normalize a filesystem timeout override."""
+        effective_timeout = default if timeout is None else timeout
+        if effective_timeout <= 0:
+            msg = f"timeout must be positive, got {effective_timeout}."
+            raise ValueError(msg)
+        if effective_timeout > self._max_filesystem_timeout:
+            msg = f"timeout {effective_timeout}s exceeds maximum allowed ({self._max_filesystem_timeout}s)."
+            raise ValueError(msg)
+        return effective_timeout
 
     def _get_backend(self, runtime: ToolRuntime[Any, Any]) -> BackendProtocol:
         """Get the resolved backend instance from backend or factory.
@@ -821,7 +837,7 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
                     tool_call_id=runtime.tool_call_id,
                     status="error",
                 )
-            ls_result = resolved_backend.ls(validated_path)
+            ls_result = resolved_backend.ls(validated_path, timeout=self._max_filesystem_timeout)
             if ls_result.error:
                 return ToolMessage(
                     content=f"Error: {ls_result.error}",
@@ -860,7 +876,7 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
                     tool_call_id=runtime.tool_call_id,
                     status="error",
                 )
-            ls_result = await resolved_backend.als(validated_path)
+            ls_result = await resolved_backend.als(validated_path, timeout=self._max_filesystem_timeout)
             if ls_result.error:
                 return ToolMessage(
                     content=f"Error: {ls_result.error}",
@@ -886,7 +902,7 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
             args_schema=LsSchema,
         )
 
-    def _create_read_file_tool(self) -> BaseTool:  # noqa: C901
+    def _create_read_file_tool(self) -> BaseTool:
         """Create the read_file tool."""
         tool_description = self._custom_tool_descriptions.get("read_file") or READ_FILE_TOOL_DESCRIPTION
         token_limit = self._tool_token_limit_before_evict
@@ -1013,7 +1029,10 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
                     tool_call_id=runtime.tool_call_id,
                     status="error",
                 )
-            read_result = resolved_backend.read(validated_path, offset=offset, limit=limit)
+            try:
+                read_result = resolved_backend.read(validated_path, offset=offset, limit=limit, timeout=self._max_filesystem_timeout)
+            except TypeError:
+                read_result = resolved_backend.read(validated_path, offset=offset, limit=limit)
             return _handle_read_result(read_result, validated_path, runtime.tool_call_id, offset, limit)
 
         async def async_read_file(
@@ -1040,7 +1059,10 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
                     tool_call_id=runtime.tool_call_id,
                     status="error",
                 )
-            read_result = await resolved_backend.aread(validated_path, offset=offset, limit=limit)
+            try:
+                read_result = await resolved_backend.aread(validated_path, offset=offset, limit=limit, timeout=self._max_filesystem_timeout)
+            except TypeError:
+                read_result = await resolved_backend.aread(validated_path, offset=offset, limit=limit)
             return _handle_read_result(read_result, validated_path, runtime.tool_call_id, offset, limit)
 
         return StructuredTool.from_function(
@@ -1080,7 +1102,7 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
                     tool_call_id=runtime.tool_call_id,
                     status="error",
                 )
-            res: WriteResult = resolved_backend.write(validated_path, content)
+            res: WriteResult = resolved_backend.write(validated_path, content, timeout=self._max_filesystem_timeout)
             if res.error:
                 return ToolMessage(
                     content=res.error,
@@ -1119,7 +1141,7 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
                     tool_call_id=runtime.tool_call_id,
                     status="error",
                 )
-            res: WriteResult = await resolved_backend.awrite(validated_path, content)
+            res: WriteResult = await resolved_backend.awrite(validated_path, content, timeout=self._max_filesystem_timeout)
             if res.error:
                 return ToolMessage(
                     content=res.error,
@@ -1174,7 +1196,9 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
                     tool_call_id=runtime.tool_call_id,
                     status="error",
                 )
-            res: EditResult = resolved_backend.edit(validated_path, old_string, new_string, replace_all=replace_all)
+            res: EditResult = resolved_backend.edit(
+                validated_path, old_string, new_string, replace_all=replace_all, timeout=self._max_filesystem_timeout
+            )
             if res.error:
                 return ToolMessage(
                     content=res.error,
@@ -1216,7 +1240,9 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
                     tool_call_id=runtime.tool_call_id,
                     status="error",
                 )
-            res: EditResult = await resolved_backend.aedit(validated_path, old_string, new_string, replace_all=replace_all)
+            res: EditResult = await resolved_backend.aedit(
+                validated_path, old_string, new_string, replace_all=replace_all, timeout=self._max_filesystem_timeout
+            )
             if res.error:
                 return ToolMessage(
                     content=res.error,
@@ -1240,7 +1266,7 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
             args_schema=EditFileSchema,
         )
 
-    def _create_glob_tool(self) -> BaseTool:  # noqa: C901  # Tool wiring + permission/result shaping
+    def _create_glob_tool(self) -> BaseTool:  # Tool wiring + permission/result shaping
         """Create the glob tool."""
         tool_description = self._custom_tool_descriptions.get("glob") or GLOB_TOOL_DESCRIPTION
 
@@ -1248,6 +1274,7 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
             pattern: Annotated[str, "Glob pattern to match files (e.g., '**/*.py', '*.txt', '/subdir/**/*.md')."],
             runtime: ToolRuntime[None, FilesystemState],
             path: Annotated[str | None, "Base directory to search from. Defaults to the backend's default root."] = None,
+            timeout: Annotated[int | None, "Optional timeout in seconds for this glob call. Uses 20 seconds by default and must be positive."] = None,
         ) -> ToolMessage:
             """Synchronous wrapper for glob tool."""
             resolved_backend = self._get_backend(runtime)
@@ -1268,18 +1295,23 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
                     status="error",
                 )
             backend_path = permission_path if path is not None else None
-            ctx = contextvars.copy_context()
+            try:
+                validated_timeout = self._validate_filesystem_timeout(timeout, default=GLOB_TIMEOUT)
+            except ValueError as e:
+                return ToolMessage(content=f"Error: {e}", name="glob", tool_call_id=runtime.tool_call_id, status="error")
             with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-                future = executor.submit(lambda: ctx.run(resolved_backend.glob, pattern, path=backend_path))
+                future = executor.submit(lambda: resolved_backend.glob(pattern, path=backend_path, timeout=validated_timeout))
                 try:
-                    glob_result = future.result(timeout=GLOB_TIMEOUT)
+                    glob_result = future.result(timeout=validated_timeout)
                 except concurrent.futures.TimeoutError:
                     return ToolMessage(
-                        content=f"Error: glob timed out after {GLOB_TIMEOUT}s. Try a more specific pattern or a narrower path.",
+                        content=f"Error: glob timed out after {validated_timeout}s. Try a more specific pattern or a narrower path.",
                         name="glob",
                         tool_call_id=runtime.tool_call_id,
                         status="error",
                     )
+            if isinstance(glob_result, list):
+                glob_result = GlobResult(matches=cast("list[FileInfo]", glob_result))
             if glob_result.error:
                 return ToolMessage(
                     content=f"Error: {glob_result.error}",
@@ -1300,6 +1332,7 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
             pattern: Annotated[str, "Glob pattern to match files (e.g., '**/*.py', '*.txt', '/subdir/**/*.md')."],
             runtime: ToolRuntime[None, FilesystemState],
             path: Annotated[str | None, "Base directory to search from. Defaults to the backend's default root."] = None,
+            timeout: Annotated[int | None, "Optional timeout in seconds for this glob call. Uses 20 seconds by default and must be positive."] = None,
         ) -> ToolMessage:
             """Asynchronous wrapper for glob tool."""
             resolved_backend = self._get_backend(runtime)
@@ -1321,17 +1354,23 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
                 )
             backend_path = permission_path if path is not None else None
             try:
+                validated_timeout = self._validate_filesystem_timeout(timeout, default=GLOB_TIMEOUT)
+            except ValueError as e:
+                return ToolMessage(content=f"Error: {e}", name="glob", tool_call_id=runtime.tool_call_id, status="error")
+            try:
                 glob_result = await asyncio.wait_for(
-                    resolved_backend.aglob(pattern, path=backend_path),
-                    timeout=GLOB_TIMEOUT,
+                    resolved_backend.aglob(pattern, path=backend_path, timeout=validated_timeout),
+                    timeout=validated_timeout,
                 )
             except TimeoutError:
                 return ToolMessage(
-                    content=f"Error: glob timed out after {GLOB_TIMEOUT}s. Try a more specific pattern or a narrower path.",
+                    content=f"Error: glob timed out after {validated_timeout}s. Try a more specific pattern or a narrower path.",
                     name="glob",
                     tool_call_id=runtime.tool_call_id,
                     status="error",
                 )
+            if isinstance(glob_result, list):
+                glob_result = GlobResult(matches=cast("list[FileInfo]", glob_result))
             if glob_result.error:
                 return ToolMessage(
                     content=f"Error: {glob_result.error}",
@@ -1370,6 +1409,7 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
                 Literal["files_with_matches", "content", "count"],
                 "Output format: 'files_with_matches' (file paths only, default), 'content' (matching lines with context), 'count' (match counts per file).",
             ] = "files_with_matches",
+            timeout: Annotated[int | None, "Optional timeout in seconds for this grep call. Uses 30 seconds by default and must be positive."] = None,
         ) -> ToolMessage:
             """Synchronous wrapper for grep tool."""
             if path is not None:
@@ -1390,7 +1430,11 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
                         status="error",
                     )
             resolved_backend = self._get_backend(runtime)
-            grep_result = resolved_backend.grep(pattern, path=path, glob=glob)
+            try:
+                validated_timeout = self._validate_filesystem_timeout(timeout, default=GREP_TIMEOUT)
+            except ValueError as e:
+                return ToolMessage(content=f"Error: {e}", name="grep", tool_call_id=runtime.tool_call_id, status="error")
+            grep_result = resolved_backend.grep(pattern, path=path, glob=glob, timeout=validated_timeout)
             matches = grep_result.matches or []
             filtered_matches = _filter_grep_matches_by_permission(self._permissions, matches, operation="read")
             formatted, status = _format_grep_tool_result(
@@ -1413,6 +1457,7 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
                 Literal["files_with_matches", "content", "count"],
                 "Output format: 'files_with_matches' (file paths only, default), 'content' (matching lines with context), 'count' (match counts per file).",
             ] = "files_with_matches",
+            timeout: Annotated[int | None, "Optional timeout in seconds for this grep call. Uses 30 seconds by default and must be positive."] = None,
         ) -> ToolMessage:
             """Asynchronous wrapper for grep tool."""
             if path is not None:
@@ -1433,7 +1478,11 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
                         status="error",
                     )
             resolved_backend = self._get_backend(runtime)
-            grep_result = await resolved_backend.agrep(pattern, path=path, glob=glob)
+            try:
+                validated_timeout = self._validate_filesystem_timeout(timeout, default=GREP_TIMEOUT)
+            except ValueError as e:
+                return ToolMessage(content=f"Error: {e}", name="grep", tool_call_id=runtime.tool_call_id, status="error")
+            grep_result = await resolved_backend.agrep(pattern, path=path, glob=glob, timeout=validated_timeout)
             matches = grep_result.matches or []
             filtered_matches = _filter_grep_matches_by_permission(self._permissions, matches, operation="read")
             formatted, status = _format_grep_tool_result(
@@ -1456,7 +1505,7 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
             args_schema=GrepSchema,
         )
 
-    def _create_execute_tool(self) -> BaseTool:  # noqa: C901
+    def _create_execute_tool(self) -> BaseTool:
         """Create the execute tool for sandbox command execution."""
         tool_description = self._custom_tool_descriptions.get("execute") or EXECUTE_TOOL_DESCRIPTION
 
@@ -1503,19 +1552,15 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
             # Safe cast: supports_execution validates that execute()/aexecute() exist
             # (either SandboxBackendProtocol or CompositeBackend with sandbox default)
             executable = cast("SandboxBackendProtocol", resolved_backend)
-            if timeout is not None and not execute_accepts_timeout(type(executable)):
+            try:
+                result = executable.execute(command, timeout=timeout)
+            except TypeError as e:
                 return ToolMessage(
-                    content=(
-                        "Error: This sandbox backend does not support per-command "
-                        "timeout overrides. Update your sandbox package to the "
-                        "latest version, or omit the timeout parameter."
-                    ),
+                    content=f"Error: This sandbox backend does not support timeout overrides. {e}",
                     name="execute",
                     tool_call_id=runtime.tool_call_id,
                     status="error",
                 )
-            try:
-                result = executable.execute(command, timeout=timeout) if timeout is not None else executable.execute(command)
             except NotImplementedError as e:
                 return ToolMessage(
                     content=f"Error: Execution not available. {e}",
@@ -1553,7 +1598,7 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
             runtime: ToolRuntime[None, FilesystemState],
             # ASYNC109 - timeout is a semantic parameter forwarded to the
             # backend's implementation, not an asyncio.timeout() contract.
-            timeout: Annotated[  # noqa: ASYNC109
+            timeout: Annotated[
                 int | None,
                 "Optional timeout in seconds for this command. Overrides the default timeout. Use 0 for no-timeout execution on backends that support it.",
             ] = None,
@@ -1592,19 +1637,15 @@ class FilesystemMiddleware(AgentMiddleware[FilesystemState, ContextT, ResponseT]
 
             # Safe cast: supports_execution validates that execute()/aexecute() exist
             executable = cast("SandboxBackendProtocol", resolved_backend)
-            if timeout is not None and not execute_accepts_timeout(type(executable)):
+            try:
+                result = await executable.aexecute(command, timeout=timeout)
+            except TypeError as e:
                 return ToolMessage(
-                    content=(
-                        "Error: This sandbox backend does not support per-command "
-                        "timeout overrides. Update your sandbox package to the "
-                        "latest version, or omit the timeout parameter."
-                    ),
+                    content=f"Error: This sandbox backend does not support timeout overrides. {e}",
                     name="execute",
                     tool_call_id=runtime.tool_call_id,
                     status="error",
                 )
-            try:
-                result = await executable.aexecute(command, timeout=timeout) if timeout is not None else await executable.aexecute(command)
             except NotImplementedError as e:
                 return ToolMessage(
                     content=f"Error: Execution not available. {e}",

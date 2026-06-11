@@ -4,14 +4,13 @@ This module defines the BackendProtocol that all backend implementations
 must follow. Backends can store files in different locations (state, filesystem,
 database, etc.) and provide a uniform interface for file operations.
 """
+# ruff: noqa: ASYNC109, D417
 
 import abc
 import asyncio
-import inspect
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
-from functools import lru_cache
 from typing import Any, Final, Literal, NotRequired, TypeAlias
 
 from langchain.tools import ToolRuntime
@@ -349,7 +348,7 @@ class BackendProtocol(abc.ABC):  # noqa: B024
         `LangChainDeprecationWarning` (a `DeprecationWarning` subclass).
     """
 
-    def ls(self, path: str) -> "LsResult":
+    def ls(self, path: str, *, timeout: int | None = None) -> "LsResult":
         """List all files in a directory with metadata.
 
         Args:
@@ -369,19 +368,25 @@ class BackendProtocol(abc.ABC):  # noqa: B024
                 message=("`ls_info` is deprecated and will be removed in deepagents==0.7.0; rename to `ls` instead."),
                 package="deepagents",
             )
-            return LsResult(entries=self.ls_info(path))
+            try:
+                entries = self.ls_info(path, timeout=timeout)
+            except TypeError:
+                entries = self.ls_info(path)
+            return LsResult(entries=entries)
 
         raise NotImplementedError
 
-    async def als(self, path: str) -> "LsResult":
+    async def als(self, path: str, *, timeout: int | None = None) -> "LsResult":
         """Async version of `ls`."""
-        return await asyncio.to_thread(self.ls, path)
+        return await asyncio.to_thread(self.ls, path, timeout=timeout)
 
     def read(
         self,
         file_path: str,
         offset: int = 0,
         limit: int = 2000,
+        *,
+        timeout: int | None = None,
     ) -> ReadResult:
         """Read file content with line numbers.
 
@@ -403,15 +408,19 @@ class BackendProtocol(abc.ABC):  # noqa: B024
         file_path: str,
         offset: int = 0,
         limit: int = 2000,
+        *,
+        timeout: int | None = None,
     ) -> ReadResult:
         """Async version of read."""
-        return await asyncio.to_thread(self.read, file_path, offset, limit)
+        return await asyncio.to_thread(self.read, file_path, offset, limit, timeout=timeout)
 
     def grep(
         self,
         pattern: str,
         path: str | None = None,
         glob: str | None = None,
+        *,
+        timeout: int | None = None,
     ) -> "GrepResult":
         """Search for a literal text pattern in files.
 
@@ -459,7 +468,10 @@ class BackendProtocol(abc.ABC):  # noqa: B024
                 message=("`grep_raw` is deprecated and will be removed in deepagents==0.7.0; rename to `grep` instead."),
                 package="deepagents",
             )
-            result = self.grep_raw(pattern, path, glob)
+            try:
+                result = self.grep_raw(pattern, path, glob, timeout=timeout)
+            except TypeError:
+                result = self.grep_raw(pattern, path, glob)
             if isinstance(result, str):
                 return GrepResult(error=result)
             return GrepResult(matches=result)
@@ -471,6 +483,8 @@ class BackendProtocol(abc.ABC):  # noqa: B024
         pattern: str,
         path: str | None = None,
         glob: str | None = None,
+        *,
+        timeout: int | None = None,
     ) -> "GrepResult":
         """Async version of `grep`.
 
@@ -480,22 +494,22 @@ class BackendProtocol(abc.ABC):  # noqa: B024
         """
         try:
             return await asyncio.wait_for(
-                asyncio.to_thread(self.grep, pattern, path, glob),
-                timeout=ASYNC_GREP_TIMEOUT,
+                asyncio.to_thread(self.grep, pattern, path, glob, timeout=timeout),
+                timeout=(timeout or DEFAULT_GREP_TIMEOUT) * 2 + 5,
             )
         except TimeoutError:
             logger.warning(
                 "agrep timed out after %ds (pattern=%r, path=%r, glob=%r)",
-                ASYNC_GREP_TIMEOUT,
+                (timeout or DEFAULT_GREP_TIMEOUT) * 2 + 5,
                 pattern,
                 path,
                 glob,
             )
             return GrepResult(
-                error=f"Error: grep timed out after {ASYNC_GREP_TIMEOUT}s. Try a more specific pattern or a narrower path.",
+                error=f"Error: grep timed out after {(timeout or DEFAULT_GREP_TIMEOUT) * 2 + 5}s. Try a more specific pattern or a narrower path.",
             )
 
-    def glob(self, pattern: str, path: str | None = None) -> "GlobResult":
+    def glob(self, pattern: str, path: str | None = None, *, timeout: int | None = None) -> "GlobResult":
         """Find files matching a glob pattern.
 
         Args:
@@ -528,18 +542,24 @@ class BackendProtocol(abc.ABC):  # noqa: B024
                 message=("`glob_info` is deprecated and will be removed in deepagents==0.7.0; rename to `glob` instead."),
                 package="deepagents",
             )
-            return GlobResult(matches=self.glob_info(pattern, path or "/"))
+            try:
+                matches = self.glob_info(pattern, path or "/", timeout=timeout)
+            except TypeError:
+                matches = self.glob_info(pattern, path or "/")
+            return GlobResult(matches=matches)
 
         raise NotImplementedError
 
-    async def aglob(self, pattern: str, path: str | None = None) -> "GlobResult":
+    async def aglob(self, pattern: str, path: str | None = None, *, timeout: int | None = None) -> "GlobResult":
         """Async version of `glob`."""
-        return await asyncio.to_thread(self.glob, pattern, path)
+        return await asyncio.to_thread(self.glob, pattern, path, timeout=timeout)
 
     def write(
         self,
         file_path: str,
         content: str,
+        *,
+        timeout: int | None = None,
     ) -> WriteResult:
         """Write content to a new file in the filesystem, error if file exists.
 
@@ -558,9 +578,11 @@ class BackendProtocol(abc.ABC):  # noqa: B024
         self,
         file_path: str,
         content: str,
+        *,
+        timeout: int | None = None,
     ) -> WriteResult:
         """Async version of write."""
-        return await asyncio.to_thread(self.write, file_path, content)
+        return await asyncio.to_thread(self.write, file_path, content, timeout=timeout)
 
     def edit(
         self,
@@ -568,6 +590,8 @@ class BackendProtocol(abc.ABC):  # noqa: B024
         old_string: str,
         new_string: str,
         replace_all: bool = False,  # noqa: FBT001, FBT002
+        *,
+        timeout: int | None = None,
     ) -> EditResult:
         """Perform exact string replacements in an existing file.
 
@@ -595,9 +619,11 @@ class BackendProtocol(abc.ABC):  # noqa: B024
         old_string: str,
         new_string: str,
         replace_all: bool = False,  # noqa: FBT001, FBT002
+        *,
+        timeout: int | None = None,
     ) -> EditResult:
         """Async version of edit."""
-        return await asyncio.to_thread(self.edit, file_path, old_string, new_string, replace_all)
+        return await asyncio.to_thread(self.edit, file_path, old_string, new_string, replace_all, timeout=timeout)
 
     def upload_files(self, files: list[tuple[str, bytes]]) -> list[FileUploadResponse]:
         """Upload multiple files to the sandbox.
@@ -661,13 +687,16 @@ class BackendProtocol(abc.ABC):  # noqa: B024
         alternative="ls",
         package="deepagents",
     )
-    def ls_info(self, path: str) -> list["FileInfo"]:
+    def ls_info(self, path: str, *, timeout: int | None = None) -> list["FileInfo"]:
         """List all files in a directory with metadata.
 
         !!! warning "Deprecated"
             Use `ls` instead. Will be removed in `deepagents==0.7.0`.
         """
-        result = self.ls(path)
+        try:
+            result = self.ls(path, timeout=timeout)
+        except TypeError:
+            result = self.ls(path)
         if result.error is not None:
             msg = "This behavior is only available via the new `ls` API."
             raise NotImplementedError(msg)
@@ -679,14 +708,17 @@ class BackendProtocol(abc.ABC):  # noqa: B024
         alternative="als",
         package="deepagents",
     )
-    async def als_info(self, path: str) -> list["FileInfo"]:
+    async def als_info(self, path: str, *, timeout: int | None = None) -> list["FileInfo"]:
         """Async version of `ls_info`.
 
         !!! warning "Deprecated"
 
             Use `als` instead. Will be removed in `deepagents==0.7.0`.
         """
-        result = await self.als(path)
+        try:
+            result = await self.als(path, timeout=timeout)
+        except TypeError:
+            result = await self.als(path)
         if result.error is not None:
             msg = "This behavior is only available via the new `als` API."
             raise NotImplementedError(msg)
@@ -698,14 +730,17 @@ class BackendProtocol(abc.ABC):  # noqa: B024
         alternative="glob",
         package="deepagents",
     )
-    def glob_info(self, pattern: str, path: str = "/") -> list["FileInfo"]:
+    def glob_info(self, pattern: str, path: str = "/", *, timeout: int | None = None) -> list["FileInfo"] | GlobResult:
         """Find files matching a glob pattern.
 
         !!! warning "Deprecated"
 
             Use `glob` instead. Will be removed in `deepagents==0.7.0`.
         """
-        result = self.glob(pattern, path)
+        try:
+            result = self.glob(pattern, path, timeout=timeout)
+        except TypeError:
+            result = self.glob(pattern, path)
         if result.error is not None:
             msg = "This behavior is only available via the new `glob` API."
             raise NotImplementedError(msg)
@@ -717,14 +752,17 @@ class BackendProtocol(abc.ABC):  # noqa: B024
         alternative="aglob",
         package="deepagents",
     )
-    async def aglob_info(self, pattern: str, path: str = "/") -> list["FileInfo"]:
+    async def aglob_info(self, pattern: str, path: str = "/", *, timeout: int | None = None) -> list["FileInfo"] | GlobResult:
         """Async version of `glob_info`.
 
         !!! warning "Deprecated"
 
             Use `aglob` instead. Will be removed in `deepagents==0.7.0`.
         """
-        result = await self.aglob(pattern, path)
+        try:
+            result = await self.aglob(pattern, path, timeout=timeout)
+        except TypeError:
+            result = await self.aglob(pattern, path)
         if result.error is not None:
             msg = "This behavior is only available via the new `aglob` API."
             raise NotImplementedError(msg)
@@ -741,6 +779,8 @@ class BackendProtocol(abc.ABC):  # noqa: B024
         pattern: str,
         path: str | None = None,
         glob: str | None = None,
+        *,
+        timeout: int | None = None,
     ) -> list["GrepMatch"] | str:
         """Search for a literal text pattern in files.
 
@@ -748,7 +788,10 @@ class BackendProtocol(abc.ABC):  # noqa: B024
 
             Use `grep` instead. Will be removed in `deepagents==0.7.0`.
         """
-        result = self.grep(pattern, path, glob)
+        try:
+            result = self.grep(pattern, path, glob, timeout=timeout)
+        except TypeError:
+            result = self.grep(pattern, path, glob)
         if result.error is not None:
             return result.error
         return result.matches or []
@@ -764,6 +807,8 @@ class BackendProtocol(abc.ABC):  # noqa: B024
         pattern: str,
         path: str | None = None,
         glob: str | None = None,
+        *,
+        timeout: int | None = None,
     ) -> list["GrepMatch"] | str:
         """Async version of `grep_raw`.
 
@@ -771,7 +816,10 @@ class BackendProtocol(abc.ABC):  # noqa: B024
 
             Use `agrep` instead. Will be removed in `deepagents==0.7.0`.
         """
-        result = await self.agrep(pattern, path, glob)
+        try:
+            result = await self.agrep(pattern, path, glob, timeout=timeout)
+        except TypeError:
+            result = await self.agrep(pattern, path, glob)
         if result.error is not None:
             return result.error
         return result.matches or []
@@ -845,37 +893,10 @@ class SandboxBackendProtocol(BackendProtocol):
         *,
         # ASYNC109 - timeout is a semantic parameter forwarded to the sync
         # implementation, not an asyncio.timeout() contract.
-        timeout: int | None = None,  # noqa: ASYNC109
+        timeout: int | None = None,
     ) -> ExecuteResponse:
         """Async version of execute."""
-        # The middleware layer validates timeout support before calling, so
-        # this guard only protects direct callers bypassing the middleware.
-        if timeout is not None and execute_accepts_timeout(type(self)):
-            return await asyncio.to_thread(self.execute, command, timeout=timeout)
-        return await asyncio.to_thread(self.execute, command)
-
-
-@lru_cache(maxsize=128)
-def execute_accepts_timeout(cls: type[SandboxBackendProtocol]) -> bool:
-    """Check whether a backend class's `execute` accepts a `timeout` kwarg.
-
-    Older backend packages didn't lower-bound their SDK dependency, so they
-    may not accept the `timeout` keyword added to
-    [`SandboxBackendProtocol`][deepagents.backends.protocol.SandboxBackendProtocol].
-
-    Results are cached per class to avoid repeated introspection overhead.
-    """
-    try:
-        sig = inspect.signature(cls.execute)
-    except (ValueError, TypeError):
-        logger.warning(
-            "Could not inspect signature of %s.execute; assuming timeout is not supported. This may indicate a backend packaging issue.",
-            cls.__qualname__,
-            exc_info=True,
-        )
-        return False
-    else:
-        return "timeout" in sig.parameters
+        return await asyncio.to_thread(self.execute, command, timeout=timeout)
 
 
 BackendFactory: TypeAlias = Callable[[ToolRuntime[Any, Any]], BackendProtocol]

@@ -1,4 +1,5 @@
 """StateBackend: Store files in LangGraph agent state (ephemeral)."""
+# ruff: noqa: D417
 
 import base64
 from typing import Any
@@ -154,7 +155,7 @@ class StateBackend(BackendProtocol):
             return _to_legacy_file_data(file_data)
         return {**file_data}
 
-    def ls(self, path: str) -> LsResult:
+    def ls(self, path: str, *, timeout: int | None = None) -> LsResult:
         """List files and directories in the specified directory (non-recursive).
 
         Args:
@@ -164,6 +165,7 @@ class StateBackend(BackendProtocol):
             List of FileInfo-like dicts for files and directories directly in the directory.
             Directories have a trailing / in their path and is_dir=True.
         """
+        del timeout
         files = self._read_files()
         infos: list[FileInfo] = []
         subdirs: set[str] = set()
@@ -210,6 +212,8 @@ class StateBackend(BackendProtocol):
         file_path: str,
         offset: int = 0,
         limit: int = 2000,
+        *,
+        timeout: int | None = None,
     ) -> ReadResult:
         """Read file content for the requested line range.
 
@@ -222,6 +226,7 @@ class StateBackend(BackendProtocol):
             ReadResult with raw (unformatted) content for the requested
             window. Line-number formatting is applied by the middleware.
         """
+        del timeout
         files = self._read_files()
         file_data = files.get(file_path)
 
@@ -248,11 +253,14 @@ class StateBackend(BackendProtocol):
         self,
         file_path: str,
         content: str,
+        *,
+        timeout: int | None = None,
     ) -> WriteResult:
         """Create a new file with content.
 
         The update is queued directly via `CONFIG_KEY_SEND`.
         """
+        del timeout
         files = self._read_files()
 
         if file_path in files:
@@ -268,11 +276,14 @@ class StateBackend(BackendProtocol):
         old_string: str,
         new_string: str,
         replace_all: bool = False,  # noqa: FBT001, FBT002
+        *,
+        timeout: int | None = None,
     ) -> EditResult:
         """Edit a file by replacing string occurrences.
 
         The update is queued directly via `CONFIG_KEY_SEND`.
         """
+        del timeout
         files = self._read_files()
         file_data = files.get(file_path)
 
@@ -295,13 +306,17 @@ class StateBackend(BackendProtocol):
         pattern: str,
         path: str | None = None,
         glob: str | None = None,
+        *,
+        timeout: int | None = None,
     ) -> GrepResult:
         """Search state files for a literal text pattern."""
+        del timeout
         files = self._read_files()
         return grep_matches_from_files(files, pattern, path if path is not None else "/", glob)
 
-    def glob(self, pattern: str, path: str | None = None) -> GlobResult:
+    def glob(self, pattern: str, path: str | None = None, *, timeout: int | None = None) -> GlobResult:
         """Get FileInfo for files matching glob pattern."""
+        del timeout
         files = self._read_files()
         result = _glob_search_files(files, pattern, path)
         if result == "No files found":

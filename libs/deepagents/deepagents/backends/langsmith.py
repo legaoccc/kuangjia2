@@ -1,4 +1,5 @@
 """LangSmith sandbox backend implementation."""
+# ruff: noqa: D417
 
 from __future__ import annotations
 
@@ -89,7 +90,7 @@ class LangSmithSandbox(BaseSandbox):
             truncated=False,
         )
 
-    def write(self, file_path: str, content: str) -> WriteResult:
+    def write(self, file_path: str, content: str, *, timeout: int | None = None) -> WriteResult:
         """Write content using the LangSmith SDK to avoid ARG_MAX.
 
         `BaseSandbox.write()` sends the full content in a shell command, which
@@ -107,7 +108,7 @@ class LangSmithSandbox(BaseSandbox):
         """
         from langsmith.sandbox import SandboxClientError  # noqa: PLC0415
 
-        preflight_error = self._write_preflight(file_path)
+        preflight_error = self._write_preflight(file_path, timeout=timeout)
         if preflight_error is not None:
             return preflight_error
 
@@ -122,6 +123,8 @@ class LangSmithSandbox(BaseSandbox):
         file_path: str,
         offset: int = 0,
         limit: int = 2000,
+        *,
+        timeout: int | None = None,
     ) -> ReadResult:
         r"""Read file content using the LangSmith SDK.
 
@@ -146,6 +149,7 @@ class LangSmithSandbox(BaseSandbox):
         Returns:
             `ReadResult` with `file_data` on success or `error` on failure.
         """
+        del timeout
         from langsmith.sandbox import ResourceNotFoundError, SandboxClientError  # noqa: PLC0415
 
         try:
