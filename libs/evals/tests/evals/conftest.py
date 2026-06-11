@@ -163,7 +163,7 @@ def _filter_by_marker(
     if not values and not excluded:
         return
 
-    known = {m.args[0] for item in items if (m := item.get_closest_marker(marker_name)) and m.args}
+    known = {m.args[0] for item in items for m in item.iter_markers(marker_name) if m.args}
     unknown = set(values) - known
     unknown_excluded = set(excluded) - known
     if unknown or unknown_excluded:
@@ -178,10 +178,9 @@ def _filter_by_marker(
     selected: list[pytest.Item] = []
     deselected: list[pytest.Item] = []
     for item in items:
-        marker = item.get_closest_marker(marker_name)
-        marker_value = marker.args[0] if marker and marker.args else None
-        included = not values or marker_value in values
-        is_excluded = marker_value in excluded
+        item_values = {m.args[0] for m in item.iter_markers(marker_name) if m.args}
+        included = not values or any(v in values for v in item_values)
+        is_excluded = any(v in excluded for v in item_values)
         if included and not is_excluded:
             selected.append(item)
         else:

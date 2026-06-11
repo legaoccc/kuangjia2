@@ -7,10 +7,10 @@ Source of truth: [`tests/evals/`](tests/evals/).
 Categories (for `--eval-category` filtering):
 
 ```txt
-file_operations,retrieval,tool_use,memory,conversation,summarization,unit_test,langchain/middleware
+file_operations,retrieval,tool_use,memory,conversation,summarization,unit_test,tau3,langchain/middleware
 ```
 
-**118 evals** across **8 categories**
+**120 evals** across **9 categories**
 
 ## File Ops (`file_operations`) (13 evals)
 
@@ -118,9 +118,10 @@ file_operations,retrieval,tool_use,memory,conversation,summarization,unit_test,l
 - [`test_explicit_preference_remembered`](https://github.com/langchain-ai/deepagents/blob/main/libs/evals/tests/evals/test_memory_multiturn.py#L232) — `tests/evals/test_memory_multiturn.py:232`
 - [`test_transient_info_not_persisted`](https://github.com/langchain-ai/deepagents/blob/main/libs/evals/tests/evals/test_memory_multiturn.py#L259) — `tests/evals/test_memory_multiturn.py:259`
 
-## Conversation (`conversation`) (3 evals)
+## Conversation (`conversation`) (4 evals)
 
 - [`test_tau2_airline`](https://github.com/langchain-ai/deepagents/blob/main/libs/evals/tests/evals/tau2_airline/test_tau2_airline.py#L86) — `tests/evals/tau2_airline/test_tau2_airline.py:86`
+- [`test_tau3_rhobank`](https://github.com/langchain-ai/deepagents/blob/main/libs/evals/tests/evals/tau3_rhobank/test_tau3_rhobank.py#L77) — `tests/evals/tau3_rhobank/test_tau3_rhobank.py:77`
 - [`test_followup_question_quality`](https://github.com/langchain-ai/deepagents/blob/main/libs/evals/tests/evals/test_followup_quality.py#L96) — `tests/evals/test_followup_quality.py:96`
 - [`test_exact_word_count_and_z_starts`](https://github.com/langchain-ai/deepagents/blob/main/libs/evals/tests/evals/test_iterative_constraint_satisfaction.py#L168) — `tests/evals/test_iterative_constraint_satisfaction.py:168`
 
@@ -143,6 +144,10 @@ file_operations,retrieval,tool_use,memory,conversation,summarization,unit_test,l
 - [`test_task_calls_weather_subagent`](https://github.com/langchain-ai/deepagents/blob/main/libs/evals/tests/evals/test_subagents.py#L39) — `tests/evals/test_subagents.py:39`
 - [`test_task_calls_general_purpose_subagent`](https://github.com/langchain-ai/deepagents/blob/main/libs/evals/tests/evals/test_subagents.py#L79) — `tests/evals/test_subagents.py:79`
 - [`test_custom_system_prompt`](https://github.com/langchain-ai/deepagents/blob/main/libs/evals/tests/evals/test_system_prompt.py#L29) — `tests/evals/test_system_prompt.py:29`
+
+## Tau3 (`tau3`) (1 eval)
+
+- [`test_tau3_rhobank`](https://github.com/langchain-ai/deepagents/blob/main/libs/evals/tests/evals/tau3_rhobank/test_tau3_rhobank.py#L77) — `tests/evals/tau3_rhobank/test_tau3_rhobank.py:77`
 
 ## Upstream Middleware (`langchain/middleware`) (7 evals)
 

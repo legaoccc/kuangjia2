@@ -35,9 +35,11 @@ EXPECTED_CATEGORY_MODULES: dict[str, list[str]] = {
     "conversation": [
         "test_followup_quality",
         "test_tau2_airline",
+        "test_tau3_rhobank",
         "test_iterative_constraint_satisfaction",
     ],
     "summarization": ["test_summarization"],
+    "tau3": ["test_tau3_rhobank"],
     "unit_test": [
         "test_system_prompt",
         "test_subagents",

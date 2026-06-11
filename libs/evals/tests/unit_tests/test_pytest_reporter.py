@@ -12,6 +12,8 @@ from _pytest.outcomes import Exit
 import tests.evals.pytest_reporter as reporter
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from _pytest.mark.structures import Mark
 
 
@@ -52,7 +54,7 @@ class TestFailuresCapture:
         reporter._CATEGORY_RESULTS.clear()
 
     def test_failed_test_appends_to_failures(self):
-        reporter._NODEID_TO_CATEGORY["tests/evals/test_memory.py::test_recall"] = "memory"
+        reporter._NODEID_TO_CATEGORY["tests/evals/test_memory.py::test_recall"] = ["memory"]
         report = _FakeReport(
             nodeid="tests/evals/test_memory.py::test_recall",
             when="call",
@@ -207,13 +209,16 @@ class TestSessionExitStatus:
 
 
 class _FakeItem:
-    """Minimal stand-in for `pytest.Item` carrying a single `eval_category` mark."""
+    """Minimal stand-in for `pytest.Item` carrying `eval_category` marks."""
 
-    def __init__(self, category: str) -> None:
-        self._mark = pytest.mark.eval_category(category).mark
+    def __init__(self, *categories: str) -> None:
+        self._marks = [pytest.mark.eval_category(c).mark for c in categories]
 
     def get_closest_marker(self, name: str) -> Mark | None:
-        return self._mark if self._mark.name == name else None
+        return next((m for m in self._marks if m.name == name), None)
+
+    def iter_markers(self, name: str) -> Iterator[Mark]:
+        return (m for m in self._marks if m.name == name)
 
 
 @pytest.mark.filterwarnings("ignore::pytest.PytestUnknownMarkWarning")
